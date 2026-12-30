@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>排程</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0 auto;
+        padding: 20px 16px;
+        max-width: 480px;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        color: var(--tg-theme-text-color, CanvasText);
+        background: var(--tg-theme-bg-color, Canvas);
+      }
+      h1 {
+        margin: 0 0 20px;
+        font-size: 20px;
+      }
+      label {
+        display: block;
+        margin-bottom: 16px;
+      }
+      input,
+      button {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 12px;
+        border-radius: 10px;
+        font: inherit;
+      }
+      input {
+        margin-top: 4px;
+        border: 1px solid var(--tg-theme-hint-color, GrayText);
+        color: inherit;
+        background: var(--tg-theme-secondary-bg-color, Field);
+      }
+      button {
+        border: 0;
+        font-weight: 600;
+        color: var(--tg-theme-button-text-color, #fff);
+        background: var(--tg-theme-button-color, #1f6fb2);
+      }
+    </style>
+  </head>
+  <body>
+    <h1></h1>
+    <form>
+      <label>
+        Jira 單號
+        <input
+          name="ticket"
+          placeholder="TCG-123"
+          pattern="(TCG-)?[0-9]+"
+          title="例如 TCG-123 或 123"
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+          required
+          autofocus
+        />
+      </label>
+      <label>
+        品牌代號
+        <input
+          name="brand"
+          placeholder="brand"
+          pattern="[a-z0-9]+"
+          title="只能用小寫英文字母與數字"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          required
+        />
+      </label>
+      <button>送出排程</button>
+    </form>
+    <script>
+      const custom = new URLSearchParams(location.search).get("side") === "custom";
+      document.querySelector("h1").textContent = custom ? "排程訂製站" : "排程拷貝站";
+
+      const form = document.querySelector("form");
+      const { ticket, brand } = form.elements;
+      ticket.addEventListener("input", () => (ticket.value = ticket.value.trim().toUpperCase()));
+      brand.addEventListener("input", () => (brand.value = brand.value.trim().toLowerCase()));
+
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        // The bot parses this like typed command arguments, and sendData closes the page.
+        Telegram.WebApp.sendData(`TCG-${ticket.value.replace("TCG-", "")} ${brand.value}`);
+      });
+      Telegram.WebApp.ready();
+    </script>
+  </body>
+</html>
