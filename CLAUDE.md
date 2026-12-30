@@ -2,69 +2,46 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project Overview
+Telegram-to-Lark webhook bridge on Vercel Functions: Telegram update → `api/prod.js` or `api/error.js` → `sendMessage()` in `lib/lark.js` (classify, parse, build card) → Lark incoming webhook, plus an optional direct message to the reporter via `lib/lark_bot.js`.
 
-Telegram-to-Lark (Feishu) webhook bridge deployed as Vercel serverless functions. Telegram sends bot updates to a webhook endpoint; the bot parses the message text, classifies it by content pattern, and forwards it to Lark as an interactive card (and optionally as a direct message to a specific person).
+## Verifying changes
 
-There is no build step, test suite, or lint script — this is a small, dependency-light Node project. The only tooling is Prettier formatting.
+Run tests with `npm test` (`node --test`; one file: `node --test lib/lark.test.js`). There is no build or lint script. Format with `npx prettier --write <files>`; the husky/lint-staged config is not wired up, so nothing formats on commit.
 
-## Commands
+Dry-run a message: `sendMessage` logs the card JSON before posting, so a closed local port shows the result without reaching Lark. Run it without loading `.env`, which also keeps the reporter direct message from firing. `ECONNREFUSED` at the end is the expected outcome.
 
 ```bash
-npm install                # install dependencies
-npx prettier --write .     # format all files (package.json declares lint-staged to do this on commit via husky, but no .husky/ directory is present in this repo — it is not currently wired up)
+LARK_WEBHOOK_URL=http://127.0.0.1:9 node --input-type=module -e '
+import { sendMessage } from "./lib/lark.js";
+await sendMessage({ text: "header\nProd WPS test\nline = 1" }).catch((e) => console.log(e.message));'
 ```
 
-There are no `test`, `build`, or `lint` scripts defined in `package.json`.
+To run with real credentials, use `node --env-file=.env`: `dotenv` is installed but never imported.
 
-## Architecture
+## Node version
 
-### Request flow
+`.nvmrc` pins the exact local version; `engines.node` selects the Vercel runtime, which accepts a major version only. Bump both together.
 
-Telegram webhook → `api/prod.js` or `api/error.js` (Vercel serverless functions, POST-only) → `lib/lark.js: sendMessage()` → parses + classifies the message, builds a Lark card → posts to a Lark incoming webhook URL (and optionally sends a Lark direct message via `lib/lark_bot.js`).
+## Routing
 
-`api/prod.js` and `api/error.js` are nearly identical handlers; the only difference is `api/error.js` passes `type: "error"` into `sendMessage`, which redirects the card to a different Lark webhook URL (`LARK_WEBHOOK_URL_ERROR`) instead of the default one. `api/index.js` is just a health check that returns 204.
+`vercel.json` prefixes every path with `/api/`, so the deployed webhooks are `/prod` and `/error`. The two handlers are near-copies: a change to one usually belongs in the other.
 
-Vercel routing (`vercel.json`) maps every path to `/api/$1`, so the deployed webhook paths are literally `/prod` and `/error`, matching the file names under `api/`.
+## Message types
 
-### Message classification (`lib/lark.js`)
+`detectMessageType()` matches hardcoded substrings and the first match wins, so branch order matters. Unmatched text is rejected and never forwarded.
 
-Incoming text is matched against hardcoded substrings to pick one of these types (`MESSAGE_TYPES`, backed by `Symbol`s so they can key `TEMPLATE_COLORS` safely):
+Adding a type touches `MESSAGE_TYPES`, `TEMPLATE_COLORS`, `detectMessageType()`, and `parse()` (each type strips its own header lines), plus `getTitle()` if the title is not simply the first non-empty of lines 1–2.
 
-| Type | Match condition | Card color |
-|---|---|---|
-| `REPORTER_FARM` | contains `"REPORTER"` and `"FARM"` | wathet |
-| `PROD_WPS_TEST` | contains `"Prod WPS test"` | green |
-| `SERVICE_RESTART` | contains `"SERVICE RESTART"` | yellow |
-| `NEW_ERROR_CODE` | contains `"New Error Code Found"` | orange |
-| `APP_DOMAINS` | contains `"App Backup Domain test"` | orange |
-| `IM_WS_DOMAINS` | contains `"IM WS Domain test"` | orange |
-| `UNKNOWN` | none of the above | turquoise, but `parse()` returns `null` for this case, so `sendMessage` rejects and nothing is forwarded |
+## Gotchas
 
-Each type has its own line-stripping rule in `parse()` (e.g. drop the first N header lines, bold text after `=`, drop separator lines containing `════`) before the remaining text becomes the card body. Adding a new message type means adding a branch to both `detectMessageType()` and `parse()`, plus a `TEMPLATE_COLORS` entry.
+- **Failures are silent to Telegram.** Handlers return 200 even when forwarding to Lark fails, so Telegram does not retry; the error exists only in the function logs.
+- **Lark reports errors in the body.** Its open API can answer HTTP 200 with a non-zero `code`; pass the body through `assertLarkOk()`.
+- **`formatDateTime()` assumes a UTC server.** It adds 8 hours to local time, so output is right on Vercel and 8 hours ahead on a UTC+8 machine.
+- **Await everything before responding.** The function can be frozen once the response is sent, so un-awaited work may never finish.
 
-`buildCard()` produces a Lark "interactive" card (schema 2.0) with a title header and a body div containing the parsed content plus a `<local_datetime>` timestamp element.
+## Environment variables
 
-### Reporter direct messages
-
-When the type is `REPORTER_FARM` and a `REPORTER` value is extracted, `sendMessage` looks up an email via environment variable named after the lowercased reporter (or the part before the first `.` if the full name isn't set), e.g. reporter `John.Doe` checks `process.env["john.doe"]` then `process.env["john"]`. If found, it fires `sendMessageByEmail` (from `lib/lark_bot.js`) asynchronously, without awaiting or blocking the main webhook response.
-
-### Lark API integration (`lib/lark_bot.js`)
-
-- Caches the tenant access token in module-level variables (`cachedToken`/`tokenExpiresAt`) with a 5-minute safety margin; not persisted across cold starts.
-- `sendMessageByEmail` sends a `post`-type direct message via `open-apis/im/v1/messages?receive_id_type=email`, using the reporter's email directly as `receive_id`. `getUserId` (email → `open_id` lookup via `contact/v3/users/batch_get_id`) is defined but currently unused by that flow.
-
-### Shared helpers (`lib/lark_utils.js`)
-
-Generic `REPORTER=`/`FARM=`/`STATUS=` line extractors built from a shared `createExtractor(key)` factory, plus `trim()` and `formatDateTime()` (dayjs, hardcodes a +8 hour offset for UTC+8 display regardless of server timezone).
-
-## Environment Variables
-
-```
-LARK_WEBHOOK_URL          # default Lark incoming webhook
-LARK_WEBHOOK_URL_ERROR    # used by api/error.js (type: "error")
-LARK_WEBHOOK_URL_<TYPE>   # any other per-type override, matched uppercase against the `type` passed to sendMessage
-LARK_APP_ID               # Lark app credentials, for tenant_access_token (direct messaging)
-LARK_APP_SECRET
-<reporter-name-lowercase> # e.g. `john.doe` or `john` — email address to DM when a REPORTER_FARM message names that reporter
-```
+- `LARK_WEBHOOK_URL`: default webhook.
+- `LARK_WEBHOOK_URL_<TYPE>`: used when `sendMessage` receives a `type` (`api/error.js` passes `"error"`). There is no fallback to the default; a missing one fails with `Invalid URL`.
+- `LARK_APP_ID`, `LARK_APP_SECRET`: app credentials for direct messages.
+- `<reporter>`: maps a reporter to the email that gets the direct message. The key is the lowercased `REPORTER` value, then the part before its first `.` (`John.Doe` → `john.doe`, then `john`).
